@@ -1028,6 +1028,109 @@ public class HttpRequestDecoderTest {
         assertFalse(channel.finish()); // And there are no other chunks parsed.
     }
 
+    @ParameterizedTest(name = "[{index}] ''{arguments}''")
+    @ValueSource(strings = {
+            "chunked",
+            "gzip, chunked",
+            "gzip;a=\",\", chunked",
+            "gzip;a=\"x,chunked,y\", chunked",
+            "gzip;a=\"x\\\"chunked\", chunked",
+            "gzip ; a = b , chunked",
+            ", chunked ,",
+            "GzIp;A=B, CHUNKED" })
+    void mustAcceptValidTransferEncodingWithFinalChunked(String transferEncoding) {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder());
+        channel.writeInbound(Unpooled.copiedBuffer("POST /one HTTP/1.1\r\n" +
+                "Host: localhost\r\n" +
+                "Transfer-Encoding: " + transferEncoding + "\r\n\r\n" +
+                "1\r\nY\r\n0\r\n\r\n", CharsetUtil.US_ASCII));
+        HttpRequest request = channel.readInbound();
+        assertFalse(request.decoderResult().isFailure());
+        HttpContent content = channel.readInbound();
+        assertFalse(content.decoderResult().isFailure());
+        assertEquals("Y", content.content().toString(CharsetUtil.US_ASCII));
+        content.release();
+        channel.finishAndReleaseAll();
+    }
+
+    @ParameterizedTest(name = "[{index}] ''{arguments}''")
+    @ValueSource(strings = {
+            "chunked;a=b",
+            "chunked ;a=b",
+            "chunked;",
+            "chunked, chunked",
+            "chunked, gzip",
+            "chunked x",
+            "foo bar, chunked",
+            "gzip",
+            "gzip;a=\"x,chunked,y\"",
+            "gzip;x=\"a,chunked",
+            "x=\"a,chunked",
+            "gzip;x=\"a\\",
+            "chun ked",
+            "\"chunked\"",
+            "gzip;a",
+            "gzip;a=",
+            "gzip;a=\"b",
+            "gzip;=b",
+            "gzip;a=b\u0001, chunked" })
+    void mustRejectInvalidTransferEncoding(String transferEncoding) {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder());
+        channel.writeInbound(Unpooled.copiedBuffer("POST /one HTTP/1.1\r\n" +
+                "Host: localhost\r\n" +
+                "Transfer-Encoding: " + transferEncoding + "\r\n\r\n" +
+                "1\r\nY\r\n0\r\n\r\n", CharsetUtil.US_ASCII));
+        HttpRequest request = channel.readInbound();
+        assertTrue(request.decoderResult().isFailure());
+        assertThat(request.decoderResult().cause()).isInstanceOf(IllegalArgumentException.class);
+        channel.finishAndReleaseAll();
+    }
+
+    @ParameterizedTest(name = "[{index}] ''{arguments}''")
+    @ValueSource(strings = {
+            "gzip",
+            "chunked;a=b",
+            "chunked ;a=b",
+            "chunked x",
+            "chun ked",
+            "\"chunked\"",
+            "gzip;a=" })
+    void mustExplainThatRequestsNeedAFinalChunkedCoding(String transferEncoding) {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder());
+        channel.writeInbound(Unpooled.copiedBuffer("POST /one HTTP/1.1\r\n" +
+                "Host: localhost\r\n" +
+                "Transfer-Encoding: " + transferEncoding + "\r\n\r\n", CharsetUtil.US_ASCII));
+        HttpRequest request = channel.readInbound();
+        assertTrue(request.decoderResult().isFailure());
+        assertThat(request.decoderResult().cause())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("The final transfer coding must be chunked for HTTP requests");
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void mustTreatTransferEncodingFieldBoundaryAsListSeparator() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder());
+        channel.writeInbound(Unpooled.copiedBuffer("POST /one HTTP/1.1\r\n" +
+                "Host: localhost\r\n" +
+                "Transfer-Encoding: gzip\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "1\r\nY\r\n0\r\n\r\n", CharsetUtil.US_ASCII));
+        HttpRequest request = channel.readInbound();
+        assertFalse(request.decoderResult().isFailure());
+        channel.finishAndReleaseAll();
+
+        channel = new EmbeddedChannel(new HttpRequestDecoder());
+        channel.writeInbound(Unpooled.copiedBuffer("POST /one HTTP/1.1\r\n" +
+                "Host: localhost\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Transfer-Encoding: gzip\r\n\r\n" +
+                "1\r\nY\r\n0\r\n\r\n", CharsetUtil.US_ASCII));
+        request = channel.readInbound();
+        assertTrue(request.decoderResult().isFailure());
+        channel.finishAndReleaseAll();
+    }
+
     @Test
     void mustRejectChunkExtensionsWithLineBreaksInQuotedStrings() throws Exception {
         // See full explanation: https://w4ke.info/2025/10/29/funky-chunks-2.html
